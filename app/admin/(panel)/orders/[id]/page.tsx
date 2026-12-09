@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { DisputePanel } from "@/components/admin/orders/DisputePanel";
 import { OrderActions } from "@/components/admin/orders/OrderActions";
 import { customerWaLink, itemCount, money, orderStatusMessage, PAYMENT_LABEL, phoneKey, STATUS_LABEL, telHref } from "@/components/admin/orders/format";
 import { OrderMessageList } from "@/components/admin/notifications/MessageLog";
@@ -13,7 +14,8 @@ import { can, requireAdmin } from "@/lib/auth";
 import { EVENT_LABEL } from "@/lib/notify/events";
 import { latestEvent } from "@/lib/notify/orders";
 import { listOrderNotifyLog } from "@/lib/notify/store";
-import { ORDER_FLOW } from "@/lib/orders";
+import { DISPUTE_REASONS, ORDER_FLOW } from "@/lib/orders";
+import { canRefundOnPaystack } from "@/lib/refunds";
 import { getSettings, listOrders } from "@/lib/store";
 import type { Order, OrderEvent, OrderStatus } from "@/lib/types";
 
@@ -40,7 +42,9 @@ export default async function OrderPage({ params }: PageProps<"/admin/orders/[id
   const customerPath = `/order/${order.id}?t=${order.token}`;
   const wa = customerWaLink(order.customer.phone, orderStatusMessage(order, settings.storeName, origin + customerPath));
   const hub = order.pickupHub ? settings.hubs.find((h) => h.city === order.pickupHub) : undefined;
-  const allowed = ORDER_FLOW[order.status];
+  // While a buyer's problem report is open, the dispute panel decides between release and refund.
+  const disputeOpen = order.dispute?.status === "open";
+  const allowed = ORDER_FLOW[order.status].filter((s) => !(disputeOpen && (s === "completed" || s === "refunded")));
   const n = itemCount(order);
   const savedPerUnit = order.lines.some((l) => l.finalUnitPrice < l.unitPrice);
 
@@ -72,6 +76,28 @@ export default async function OrderPage({ params }: PageProps<"/admin/orders/[id
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
         <div className="min-w-0 space-y-4">
+          {order.dispute && (
+            <Card title={order.dispute.status === "open" ? "Problem reported by the buyer" : "Problem reported (resolved)"}>
+              <div className={`rounded-xl p-4 text-[14px] ${order.dispute.status === "open" ? "bg-[#fde8ef]" : "bg-stage"}`}>
+                <p className="font-bold">{DISPUTE_REASONS[order.dispute.reason]}</p>
+                {order.dispute.details && <p className="mt-1 whitespace-pre-line text-ink-2">{order.dispute.details}</p>}
+                <p className="mt-2 text-[12px] text-muted">Reported {fmtDate(order.dispute.openedAt)}</p>
+              </div>
+              {order.dispute.status === "open" ? (
+                <div className="mt-4">
+                  <p className="mb-3 text-[13px] text-ink-2">Escrow is on hold and the order won&apos;t complete by itself. Talk to the buyer, then record the outcome.</p>
+                  <DisputePanel id={order.id} canWrite={can(session.role, "orders:write")} paystackRefund={canRefundOnPaystack(order)} total={money(order.total)} />
+                </div>
+              ) : (
+                <p className="mt-3 text-[13px] text-ink-2">
+                  <b>{order.dispute.outcome === "refund" ? "Resolved: the buyer was refunded" : "Resolved: escrow is released to the seller"}</b>
+                  {order.dispute.resolvedBy ? ` by ${order.dispute.resolvedBy}` : ""}
+                  {order.dispute.resolvedAt ? ` on ${fmtDate(order.dispute.resolvedAt)}` : ""}. {order.dispute.resolution}
+                </p>
+              )}
+            </Card>
+          )}
+
           {/* Status + next step */}
           <Card>
             {order.status === "cancelled" || order.status === "refunded" ? (
@@ -100,6 +126,28 @@ export default async function OrderPage({ params }: PageProps<"/admin/orders/[id
               </div>
             )}
 
+            {order.shipment && (
+              <div className="mt-4 rounded-xl bg-stage px-4 py-3 text-[13px]">
+                <b>{order.shipment.courier}</b>
+                {order.shipment.trackingNumber && <> · Tracking {order.shipment.trackingNumber}</>}
+                {order.shipment.trackingUrl && (
+                  <>
+                    {" · "}
+                    <a href={order.shipment.trackingUrl} target="_blank" rel="noopener noreferrer" className="font-bold underline underline-offset-2">
+                      Courier tracking
+                    </a>
+                  </>
+                )}
+              </div>
+            )}
+            {order.confirmedAt && <p className="mt-4 text-[13px] font-bold text-ok">The buyer confirmed the item is as described on {fmtDate(order.confirmedAt)}.</p>}
+            {order.refund && (
+              <p className="mt-4 text-[13px] text-ink-2">
+                <b>Refund:</b> {money(order.refund.amount)} {order.refund.method === "paystack" ? "to the buyer's card via Paystack" : "paid back by hand"}
+                {order.refund.reference ? ` (ref ${order.refund.reference})` : ""} · status <b>{order.refund.status}</b>
+              </p>
+            )}
+
             {allowed.length > 0 && (
               <div className="mt-5 border-t border-line pt-5">
                 <p className="mb-3 text-[13px] font-bold text-muted">Next step</p>
@@ -110,6 +158,7 @@ export default async function OrderPage({ params }: PageProps<"/admin/orders/[id
                   total={money(order.total)}
                   method={PAYMENT_LABEL[order.payment.method].toLowerCase()}
                   canWrite={can(session.role, "orders:write")}
+                  paystackRefund={canRefundOnPaystack(order)}
                 />
               </div>
             )}

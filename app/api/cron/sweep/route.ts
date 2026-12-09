@@ -1,5 +1,5 @@
 import { TAGS } from "@/lib/data";
-import { sweepExpiredOrders } from "@/lib/orders";
+import { autoCompleteDelivered, sweepExpiredOrders } from "@/lib/orders";
 import { refreshFromRoute } from "@/lib/revalidate";
 import { processStockAlerts } from "@/lib/stock-alerts";
 import { logAudit } from "@/lib/store";
@@ -34,6 +34,14 @@ export async function GET(request: Request) {
   if (released > 0) {
     await logAudit({ by: "Cron", action: "cron.sweep", detail: `${released} expired order${released === 1 ? "" : "s"} released` }).catch(() => undefined);
   }
+  // Delivered orders whose return window passed with no problem reported: release escrow.
+  const completed = await autoCompleteDelivered().catch((e) => {
+    console.error("[cron] auto-complete failed", e);
+    return 0;
+  });
+  if (completed > 0) {
+    await logAudit({ by: "Cron", action: "cron.auto-complete", detail: `${completed} delivered order${completed === 1 ? "" : "s"} completed` }).catch(() => undefined);
+  }
   const alerts = await processStockAlerts().catch((e) => {
     console.error("[cron] stock alerts failed", e);
     return null;
@@ -41,5 +49,5 @@ export async function GET(request: Request) {
   if (alerts && (alerts.sent || alerts.skipped || alerts.failed)) {
     await logAudit({ by: "Cron", action: "cron.stock-alerts", detail: `${alerts.sent} sent, ${alerts.skipped} not delivered, ${alerts.failed} failed` }).catch(() => undefined);
   }
-  return Response.json({ released, alerts, at: new Date().toISOString() }, { headers: { "Cache-Control": "no-store" } });
+  return Response.json({ released, completed, alerts, at: new Date().toISOString() }, { headers: { "Cache-Control": "no-store" } });
 }

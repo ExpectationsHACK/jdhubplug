@@ -96,6 +96,8 @@ export const ORDER_TABS = [
   { key: "delivered", label: "Delivered", statuses: ["delivered"] },
   { key: "completed", label: "Completed", statuses: ["completed"] },
   { key: "closed", label: "Cancelled & refunded", statuses: ["cancelled", "refunded"] },
+  // Orders whose buyer reported a problem that isn't resolved yet (matched on the dispute, not the status).
+  { key: "problems", label: "Problems", statuses: null },
 ] as const satisfies readonly { key: string; label: string; statuses: readonly OrderStatus[] | null }[];
 
 export type OrderTab = (typeof ORDER_TABS)[number]["key"];
@@ -166,7 +168,8 @@ export function tabFor(key: OrderTab) {
   return ORDER_TABS.find((t) => t.key === key)!;
 }
 
-export function inTab(o: Pick<Order, "status">, key: OrderTab) {
+export function inTab(o: Pick<Order, "status" | "dispute">, key: OrderTab) {
+  if (key === "problems") return o.dispute?.status === "open";
   const t = tabFor(key);
   return !t.statuses || (t.statuses as readonly OrderStatus[]).includes(o.status);
 }

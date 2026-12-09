@@ -118,6 +118,27 @@ payments are confirmed by the signed webhook (`/api/paystack/webhook`, HMAC-SHA5
 checked, idempotent) and by the return callback. The callback only links to the order when the caller already
 holds its token.
 
+### Buyer protection (escrow)
+
+- **Shipping:** staff record the courier, tracking number and tracking link (`order.shipment`). They appear on the
+  order page and in the "shipped" message.
+- **Confirm receipt:** on the order page (token-verified) the buyer taps "It arrived, all good". The order
+  completes and escrow is released (`confirmReceipt`, `order.confirmedAt`).
+- **Report a problem:** the buyer can report within the return window (Privacy & legal → return days) after
+  delivery, or any time while shipped (`openDispute`, `order.dispute`).
+  - The report holds the order: no auto-completion, and staff can't complete or refund it outside the dispute
+    panel.
+  - The buyer and the store are notified.
+  - Open reports show under Orders → Problems and in the Orders badge.
+- **Resolve:** staff either release escrow (the order completes) or refund the buyer (`resolveDispute`).
+- **Auto-complete:** the daily cron completes delivered orders whose window passed with no report
+  (`autoCompleteDelivered`).
+- **Refunds** (`lib/refunds.ts`):
+  - Paid Paystack orders can be refunded to the card through Paystack's refund API. The webhook updates the
+    refund's status.
+  - Anything else is recorded as a manual refund with its reference.
+  - Unpaid orders are cancelled, not refunded.
+
 ## Authentication
 
 Two independent systems with separate cookies and signing keys:

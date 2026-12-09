@@ -1,5 +1,6 @@
 import { TAGS } from "@/lib/data";
 import { confirmPayment, paystackEnabled, verifySignature, type PaystackTransaction } from "@/lib/paystack";
+import { updateRefundStatus } from "@/lib/refunds";
 import { refreshFromRoute } from "@/lib/revalidate";
 
 // Paystack webhook. Every request is authenticated with the x-paystack-signature
@@ -31,6 +32,14 @@ export async function POST(req: Request) {
       metadata: d.metadata,
     }).catch(() => null);
     if (result?.ok && result.changed) refreshFromRoute(TAGS.catalog);
+  }
+
+  // Refund lifecycle for refunds started from the admin (lib/refunds.ts).
+  if (event.event?.startsWith("refund.") && event.data) {
+    const d = event.data as { status?: unknown; transaction_reference?: unknown; transaction?: { reference?: unknown } };
+    const ref = typeof d.transaction_reference === "string" ? d.transaction_reference : typeof d.transaction?.reference === "string" ? d.transaction.reference : "";
+    const status = typeof d.status === "string" ? d.status : event.event.slice("refund.".length);
+    if (ref && /^[a-z_]{3,20}$/i.test(status)) await updateRefundStatus(ref, status.toLowerCase()).catch(() => undefined);
   }
 
   return Response.json({ received: true });

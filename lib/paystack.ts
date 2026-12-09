@@ -190,3 +190,23 @@ export async function confirmPayment(tx: PaystackTransaction): Promise<ConfirmRe
     return { ok: false, reason: e instanceof Error ? e.message : "Couldn't update the order", order: fresh ?? order };
   }
 }
+
+export type PaystackRefund = { id?: number | string; status?: string; amount?: number; currency?: string; transaction?: { id?: number; reference?: string } };
+
+/**
+ * Refund a Paystack transaction in full (or `amountNaira` of it) back to the payer.
+ * Paystack processes it asynchronously; the webhook reports refund.processed / failed.
+ */
+export async function refundTransaction(reference: string, opts: { amountNaira?: number; note?: string } = {}) {
+  if (!paystackEnabled()) return { ok: false as const, error: "Card payments (Paystack) aren't set up." };
+  if (!isValidReference(reference)) return { ok: false as const, error: "This order has no valid Paystack reference." };
+  return call<PaystackRefund>("/refund", {
+    method: "POST",
+    body: JSON.stringify({
+      transaction: reference,
+      ...(opts.amountNaira ? { amount: Math.round(opts.amountNaira * 100) } : {}),
+      currency: "NGN",
+      ...(opts.note ? { merchant_note: opts.note.slice(0, 200) } : {}),
+    }),
+  });
+}

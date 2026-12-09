@@ -7,7 +7,7 @@ export const NOTIFY_EVENTS = ["placed", "paid", "processing", "shipped", "ready"
 export type NotifyEvent = (typeof NOTIFY_EVENTS)[number];
 
 /** Everything that can appear in the message log (customer events, the store alert, test emails). */
-export type LogEvent = NotifyEvent | "store-alert" | "test";
+export type LogEvent = NotifyEvent | "store-alert" | "dispute" | "test";
 
 export const EVENT_LABEL: Record<LogEvent, string> = {
   placed: "Order placed",
@@ -19,6 +19,7 @@ export const EVENT_LABEL: Record<LogEvent, string> = {
   cancelled: "Cancelled",
   refunded: "Refunded",
   "store-alert": "New-order alert (store)",
+  dispute: "Problem reported",
   test: "Test email",
 };
 
