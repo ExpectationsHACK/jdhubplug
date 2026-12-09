@@ -1,7 +1,7 @@
 import "server-only";
 
 import { captureServer } from "./analytics-server";
-import { notifyOrderPlaced, notifyOrderTransition } from "./notify/orders";
+import { notifyDisputeOpened, notifyOrderPlaced, notifyOrderTransition } from "./notify/orders";
 import { ORDER_FLOW, STATUS_LABEL } from "./order-status";
 import { priceCart, type CartLineInput, type PricedCart } from "./pricing";
 import {
@@ -20,7 +20,8 @@ import {
   saveOrder,
   withLock,
 } from "./store";
-import type { DeliveryMethod, Order, OrderStatus, PaymentMethod } from "./types";
+import { getLegal } from "./legal-store";
+import type { DeliveryMethod, DisputeReason, Order, OrderDispute, OrderRefund, OrderShipment, OrderStatus, PaymentMethod } from "./types";
 
 // Order lifecycle. All stock movement for orders goes through this module:
 //   placeOrder      reserves stock atomically (sold-out items can't be bought twice)
@@ -184,17 +185,24 @@ export async function transitionOrder(
   id: string,
   next: OrderStatus,
   by: string,
-  opts: { note?: string; paymentReference?: string; force?: boolean } = {},
+  opts: TransitionOpts = {},
 ): Promise<Order> {
   return withLock(`order:${id.toUpperCase()}`, () => transitionLocked(id, next, by, opts));
 }
 
-async function transitionLocked(
-  id: string,
-  next: OrderStatus,
-  by: string,
-  opts: { note?: string; paymentReference?: string; force?: boolean },
-): Promise<Order> {
+type TransitionOpts = {
+  note?: string;
+  paymentReference?: string;
+  force?: boolean;
+  /** Courier details, saved when moving to "shipped". */
+  shipment?: OrderShipment;
+  /** How the money went back, saved when moving to "refunded". */
+  refund?: OrderRefund;
+  /** Extra fields to save with the transition (buyer confirmation, dispute outcome). */
+  patch?: Partial<Pick<Order, "confirmedAt" | "dispute">>;
+};
+
+async function transitionLocked(id: string, next: OrderStatus, by: string, opts: TransitionOpts): Promise<Order> {
   const order = await getOrder(id);
   if (!order) throw new Error(`Order ${id} not found`);
   if (order.status === next) return order;
@@ -205,9 +213,12 @@ async function transitionLocked(
   const at = new Date().toISOString();
   const updated: Order = {
     ...order,
+    ...opts.patch,
     status: next,
     history: [...order.history, { at, status: next, by, note: opts.note }],
   };
+  if (next === "shipped" && opts.shipment) updated.shipment = opts.shipment;
+  if (next === "refunded" && opts.refund) updated.refund = opts.refund;
 
   if (next === "paid") {
     updated.payment = { ...order.payment, paidAt: at, reference: opts.paymentReference ?? order.payment.reference };
@@ -273,4 +284,123 @@ export async function findOrderByPhone(id: string, phone: string) {
   const last10 = (s: string) => s.replace(/\D/g, "").slice(-10);
   if (!order || last10(order.customer.phone) !== last10(phone) || last10(phone).length < 10) return null;
   return order;
+}
+
+// ------------------------------------------------------------ Buyer protection
+//
+// Escrow: once an order is delivered the buyer has the return window (Privacy & legal →
+// return days) to confirm it arrived as described or report a problem. Confirming, or
+// letting the window pass without a report, completes the order and releases escrow.
+// An open dispute holds the order until staff resolve it.
+
+export const DISPUTE_REASONS: Record<DisputeReason, string> = {
+  "not-received": "I haven't received it",
+  "not-as-described": "Not as described or graded",
+  damaged: "Arrived damaged or faulty",
+  "wrong-item": "Wrong item",
+  other: "Something else",
+};
+
+const DAY = 86_400_000;
+
+/** When the order was delivered (or collected), from its history. */
+export function deliveredAt(order: Pick<Order, "history">): string | undefined {
+  return [...order.history].reverse().find((h) => h.status === "delivered")?.at;
+}
+
+/** Whether the buyer can still confirm or report a problem, and until when. */
+export function buyerWindow(order: Pick<Order, "status" | "history" | "dispute">, returnDays: number, now = Date.now()) {
+  if (order.dispute) return { canConfirm: false, canReport: false, until: undefined };
+  if (order.status === "shipped") return { canConfirm: true, canReport: true, until: undefined };
+  if (order.status !== "delivered") return { canConfirm: false, canReport: false, until: undefined };
+  const from = deliveredAt(order);
+  const until = from ? new Date(Date.parse(from) + returnDays * DAY).toISOString() : undefined;
+  const open = !until || Date.parse(until) > now;
+  return { canConfirm: true, canReport: open, until };
+}
+
+type BuyerResult = { ok: true; order: Order } | { ok: false; error: string };
+
+/** The buyer confirms the item arrived as described: the order completes and escrow is released. */
+export async function confirmReceipt(id: string, token: string): Promise<BuyerResult> {
+  const { returnDays } = await getLegal();
+  return withLock(`order:${id.toUpperCase()}`, async (): Promise<BuyerResult> => {
+    const order = await getOrder(id);
+    if (!order || !token || order.token !== token) return { ok: false, error: "Order not found." };
+    if (order.status === "completed") return { ok: true, order };
+    if (!buyerWindow(order, returnDays).canConfirm) {
+      return { ok: false, error: order.dispute ? "You've reported a problem with this order; our team will follow up." : "This order can't be confirmed right now." };
+    }
+    const at = new Date().toISOString();
+    if (order.status === "shipped") {
+      await transitionLocked(order.id, "delivered", "customer", { note: "Buyer confirmed it arrived" });
+    }
+    const done = await transitionLocked(order.id, "completed", "customer", { note: "Buyer confirmed the item is as described", patch: { confirmedAt: at } });
+    return { ok: true, order: done };
+  });
+}
+
+/** The buyer reports a problem: the order is held (no auto-release) until staff resolve it. */
+export async function openDispute(id: string, token: string, reason: DisputeReason, details: string): Promise<BuyerResult> {
+  const { returnDays } = await getLegal();
+  return withLock(`order:${id.toUpperCase()}`, async (): Promise<BuyerResult> => {
+    const order = await getOrder(id);
+    if (!order || !token || order.token !== token) return { ok: false, error: "Order not found." };
+    if (order.dispute) return { ok: false, error: "You've already reported a problem with this order." };
+    if (!buyerWindow(order, returnDays).canReport) {
+      return { ok: false, error: `Problems can be reported up to ${returnDays} day${returnDays === 1 ? "" : "s"} after delivery. Please message us on WhatsApp.` };
+    }
+    const at = new Date().toISOString();
+    const dispute: OrderDispute = { reason, details, openedAt: at, status: "open" };
+    const saved = await saveOrder({
+      ...order,
+      dispute,
+      history: [...order.history, { at, status: "note", by: "customer", note: `Reported a problem: ${DISPUTE_REASONS[reason]}. ${details}`.slice(0, 1200) }],
+    });
+    await logAudit({ by: "customer", action: "order.dispute", target: order.id, detail: DISPUTE_REASONS[reason] }).catch(() => undefined);
+    notifyDisputeOpened(saved);
+    return { ok: true, order: saved };
+  });
+}
+
+/**
+ * Staff resolve a dispute. "release" completes the order (escrow to the seller);
+ * "refund" records the outcome and the caller then refunds the order.
+ */
+export async function resolveDispute(id: string, by: string, outcome: "refund" | "release", resolution: string): Promise<Order> {
+  return withLock(`order:${id.toUpperCase()}`, async () => {
+    const order = await getOrder(id);
+    if (!order) throw new Error(`Order ${id} not found`);
+    if (!order.dispute || order.dispute.status !== "open") throw new Error("This order has no open dispute.");
+    const dispute: OrderDispute = { ...order.dispute, status: "resolved", outcome, resolution, resolvedAt: new Date().toISOString(), resolvedBy: by };
+    if (outcome === "release") {
+      if (order.status === "shipped") await transitionLocked(order.id, "delivered", by, { note: "Delivery confirmed while resolving the dispute" });
+      return transitionLocked(order.id, "completed", by, { note: `Dispute resolved, escrow released. ${resolution}`.trim(), patch: { dispute } });
+    }
+    const saved = await saveOrder({
+      ...order,
+      dispute,
+      history: [...order.history, { at: dispute.resolvedAt!, status: "note", by, note: `Dispute resolved in the buyer's favour. ${resolution}`.trim() }],
+    });
+    await logAudit({ by, action: "order.dispute_resolved", target: order.id, detail: `refund: ${resolution}`.slice(0, 200) }).catch(() => undefined);
+    return saved;
+  });
+}
+
+/** Complete delivered orders whose return window has passed with no problem reported. Returns how many. */
+export async function autoCompleteDelivered(): Promise<number> {
+  const { returnDays } = await getLegal();
+  const now = Date.now();
+  const due = (await listOrders()).filter((o) => {
+    if (o.status !== "delivered" || o.dispute) return false;
+    const from = deliveredAt(o);
+    return !!from && Date.parse(from) + returnDays * DAY <= now;
+  });
+  let done = 0;
+  for (const o of due) {
+    await transitionOrder(o.id, "completed", "system", { note: `No problem reported within ${returnDays} days; escrow released` })
+      .then(() => done++)
+      .catch(() => undefined);
+  }
+  return done;
 }

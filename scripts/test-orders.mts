@@ -84,3 +84,66 @@ if (winners[0]?.ok) {
   await transitionOrder(winners[0].order.id, "cancelled", "test");
   assert((await getOfferStats("last1")).orders === 0, "cancelled unpaid order releases its offer use");
 }
+
+// ---------------------------------------------------------------- Buyer protection
+{
+  const { confirmReceipt, openDispute, resolveDispute, autoCompleteDelivered, buyerWindow } = await import("../lib/orders");
+  const { refundOrder } = await import("../lib/refunds");
+  const { saveOrder } = await import("../lib/store");
+  await setStock("galaxy-buds2-pro-2", 10);
+  const place = async () => {
+    const r = await placeOrder({ items: [{ productId: "galaxy-buds2-pro-2", qty: 1 }], customer: cust, delivery: "delivery", paymentMethod: "transfer" });
+    if (!r.ok) throw new Error(r.error);
+    await transitionOrder(r.order.id, "paid", "test");
+    return r.order;
+  };
+
+  // Shipped with courier details, then the buyer confirms: completed in one step.
+  const a = await place();
+  await transitionOrder(a.id, "shipped", "test", { shipment: { courier: "GIG Logistics", trackingNumber: "GL123", at: new Date().toISOString() } });
+  assert((await getOrder(a.id))!.shipment?.trackingNumber === "GL123", "shipment details saved on shipped");
+  assert(!(await confirmReceipt(a.id, "wrong-token")).ok, "confirm needs the order token");
+  const conf = await confirmReceipt(a.id, a.token);
+  assert(conf.ok && conf.order.status === "completed" && !!conf.order.confirmedAt, "buyer confirmation completes a shipped order");
+
+  // A dispute blocks confirmation and auto-completion until resolved.
+  const b = await place();
+  await transitionOrder(b.id, "shipped", "test");
+  await transitionOrder(b.id, "delivered", "test");
+  const d = await openDispute(b.id, b.token, "damaged", "Cracked screen on arrival");
+  assert(d.ok && d.order.dispute?.status === "open", "buyer can report a problem after delivery");
+  assert(!(await openDispute(b.id, b.token, "other", "again please")).ok, "only one report per order");
+  assert(!(await confirmReceipt(b.id, b.token)).ok, "can't confirm while a problem is open");
+  // Age the delivery past the window: still not auto-completed because of the dispute.
+  const aged = (await getOrder(b.id))!;
+  await saveOrder({ ...aged, history: aged.history.map((h) => (h.status === "delivered" ? { ...h, at: "2020-01-01T00:00:00.000Z" } : h)) });
+  await autoCompleteDelivered();
+  assert((await getOrder(b.id))!.status === "delivered", "open dispute blocks auto-completion");
+  await resolveDispute(b.id, "test", "refund", "Refund agreed");
+  const ref = await refundOrder(b.id, "test", { method: "manual", reference: "TRF-1" });
+  assert(ref.ok && ref.order.status === "refunded" && ref.order.refund?.reference === "TRF-1" && ref.order.restocked === true, "manual refund recorded and stock restored");
+  assert(!(await refundOrder(b.id, "test", { method: "manual" })).ok, "can't refund twice");
+  assert(!(await refundOrder(b.id, "test", { method: "paystack" })).ok, "paystack refund refused for a transfer order");
+
+  // No problem reported within the window: auto-completed.
+  const c = await place();
+  await transitionOrder(c.id, "shipped", "test");
+  await transitionOrder(c.id, "delivered", "test");
+  const cd = (await getOrder(c.id))!;
+  assert(buyerWindow(cd, 7).canReport, "report window open right after delivery");
+  await saveOrder({ ...cd, history: cd.history.map((h) => (h.status === "delivered" ? { ...h, at: "2020-01-01T00:00:00.000Z" } : h)) });
+  assert(!buyerWindow((await getOrder(c.id))!, 7).canReport, "report window closes after the return days");
+  const n = await autoCompleteDelivered();
+  assert(n >= 1 && (await getOrder(c.id))!.status === "completed", "delivered order auto-completes after the window");
+
+  // Resolving in the seller's favour releases escrow.
+  const e2 = await place();
+  await transitionOrder(e2.id, "shipped", "test");
+  await openDispute(e2.id, e2.token, "not-received", "Not here yet after a week");
+  const rel = await resolveDispute(e2.id, "test", "release", "Courier proof of delivery shared");
+  assert(rel.status === "completed" && rel.dispute?.outcome === "release", "release outcome completes the order");
+
+  // Unpaid orders can't be refunded (cancel instead).
+  const u = await placeOrder({ items: [{ productId: "galaxy-buds2-pro-2", qty: 1 }], customer: cust, delivery: "delivery", paymentMethod: "transfer" });
+  if (u.ok) assert(!(await refundOrder(u.order.id, "test", { method: "manual" })).ok, "unpaid orders can't be refunded");
+}

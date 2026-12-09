@@ -109,6 +109,18 @@ ${total(o.delivery === "pickup" ? "Pickup" : "Delivery", o.deliveryFee ? money(o
 ${total("Total", money(o.total), true)}</table>`;
 }
 
+function shipmentText(sh: NonNullable<Order["shipment"]>) {
+  return [`Courier: ${sh.courier}`, sh.trackingNumber ? `tracking number ${sh.trackingNumber}` : "", sh.trackingUrl ?? ""].filter(Boolean).join(", ");
+}
+
+function shipmentHtml(sh: NonNullable<Order["shipment"]>) {
+  return (
+    `<b>Courier:</b> ${e(sh.courier)}` +
+    (sh.trackingNumber ? `<br><b>Tracking number:</b> ${e(sh.trackingNumber)}` : "") +
+    (sh.trackingUrl ? `<br>${link(sh.trackingUrl, "Track with the courier")}` : "")
+  );
+}
+
 function fulfilmentHtml(o: Order, s: Settings) {
   if (o.delivery === "pickup") {
     const hub = hubFor(o, s);
@@ -241,12 +253,13 @@ export function renderOrderMessage(event: NotifyEvent, o: Order, ctx: TemplateCo
         body:
           hi +
           P(`Good news: order <b>${e(o.id)}</b> has left us and is on its way to you.`) +
+          (o.shipment ? box(shipmentHtml(o.shipment)) : "") +
           (note ? box(e(note)) : "") +
           h2("Delivering to") +
           fulfilmentHtml(o, s) +
           muted("Please check the item when it arrives. Your money stays in escrow until you're happy with it."),
-        text: [`Order ${o.id} is on its way to you.`, note],
-        sms: `${store}: order ${o.id} is on its way to you.${note ? ` ${oneLine(note, 80)}.` : ""} Track: ${url}`,
+        text: [`Order ${o.id} is on its way to you.`, o.shipment ? shipmentText(o.shipment) : "", note],
+        sms: `${store}: order ${o.id} is on its way to you.${o.shipment ? ` ${oneLine(shipmentText(o.shipment), 90)}.` : note ? ` ${oneLine(note, 80)}.` : ""} Track: ${url}`,
         cta: "Track your order",
       };
       break;
@@ -454,6 +467,68 @@ function schedule(label: string, task: () => Promise<unknown>) {
 export async function flushNotifications() {
   while (pending.size) await Promise.allSettled([...pending]);
 }
+
+/** A buyer reported a problem: acknowledge it to them and alert the store. Never throws. */
+export function notifyDisputeOpened(order: Order) {
+  const d = order.dispute;
+  if (!d) return;
+  schedule(`dispute ${order.id}`, async () => {
+    const ctx = await templateContext();
+    const s = ctx.settings;
+    const url = orderLink(order, ctx.site);
+    const a: Attempt = { event: "dispute", orderId: order.id, audience: "customer" };
+    const buyer: RenderedMessage = {
+      subject: `We've received your report about order ${order.id}`,
+      preheader: "Your money stays in escrow while we look into it.",
+      title: "We're looking into it",
+      html: emailLayout({
+        storeName: s.storeName,
+        preheader: "Your money stays in escrow while we look into it.",
+        title: "We're looking into it",
+        body:
+          P(`Hi ${e(order.customer.name.split(/\s+/)[0] || "there")},`) +
+          P(`Thanks for telling us about a problem with order <b>${e(order.id)}</b>. Your payment stays in escrow and won't be released while we look into it.`) +
+          box(`<b>${e(disputeLabel(d.reason))}</b>${d.details ? `<br>${e(d.details)}` : ""}`) +
+          P("Our team will contact you within one working day, usually on WhatsApp. Please keep the item and its packaging."),
+        cta: { label: "View your order", href: url },
+      }),
+      text: `We've received your report about order ${order.id} (${disputeLabel(d.reason)}). Your payment stays in escrow while we look into it; our team will contact you within one working day. ${url}`,
+      sms: `${s.storeName}: we've received your report about order ${order.id}. Your money stays in escrow; we'll contact you within 1 working day.`,
+    };
+    const email = order.customer.email?.trim();
+    if (isEmail(email)) await emailTo(a, email, buyer, isEmail(s.email) ? s.email : undefined);
+    if (smsEnabled()) await smsTo(a, order.customer.phone, buyer);
+    if (isEmail(s.email)) {
+      const adminUrl = `${ctx.site}/admin/orders/${encodeURIComponent(order.id)}`;
+      await emailTo({ ...a, audience: "store" }, s.email, {
+        subject: `Problem reported on order ${order.id}: ${disputeLabel(d.reason)}`,
+        preheader: `${order.customer.name} reported a problem. Escrow is on hold.`,
+        title: "A buyer reported a problem",
+        html: emailLayout({
+          storeName: s.storeName,
+          preheader: `${order.customer.name} reported a problem. Escrow is on hold.`,
+          title: "A buyer reported a problem",
+          body:
+            P(`<b>${e(order.customer.name)}</b> (${e(order.customer.phone)}) reported a problem with order <b>${e(order.id)}</b> (${e(money(order.total))}).`) +
+            box(`<b>${e(disputeLabel(d.reason))}</b>${d.details ? `<br>${e(d.details)}` : ""}`) +
+            P("The order won't complete automatically. Resolve it from the order page: release escrow or refund the buyer."),
+          cta: { label: "Open the order", href: adminUrl },
+        }),
+        text: `${order.customer.name} (${order.customer.phone}) reported a problem with order ${order.id}: ${disputeLabel(d.reason)}. ${d.details}\n\n${adminUrl}`,
+        sms: "",
+      }, isEmail(email) ? email : undefined);
+    }
+  });
+}
+
+const DISPUTE_LABEL: Record<NonNullable<Order["dispute"]>["reason"], string> = {
+  "not-received": "Not received",
+  "not-as-described": "Not as described or graded",
+  damaged: "Arrived damaged or faulty",
+  "wrong-item": "Wrong item",
+  other: "Other problem",
+};
+const disputeLabel = (r: NonNullable<Order["dispute"]>["reason"]) => DISPUTE_LABEL[r] ?? "Problem reported";
 
 /** Order confirmation to the buyer and new-order alert to the store. Never throws. */
 export function notifyOrderPlaced(order: Order) {

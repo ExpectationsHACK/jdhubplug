@@ -163,7 +163,49 @@ export type Order = {
   reservedUntil?: string;
   /** True once stock for this order has been returned, so it is never restocked twice. */
   restocked?: boolean;
+  /** Courier and tracking details, recorded when a delivery order is marked shipped. */
+  shipment?: OrderShipment;
+  /** When the buyer confirmed the item arrived as described (escrow released). */
+  confirmedAt?: string;
+  /** A problem the buyer reported within the return window. */
+  dispute?: OrderDispute;
+  /** How the money went back, recorded when the order is refunded. */
+  refund?: OrderRefund;
   history: OrderEvent[];
+};
+
+export type OrderShipment = {
+  courier: string;
+  trackingNumber?: string;
+  /** https link to the courier's tracking page. */
+  trackingUrl?: string;
+  at: string;
+};
+
+export type DisputeReason = "not-received" | "not-as-described" | "damaged" | "wrong-item" | "other";
+
+export type OrderDispute = {
+  reason: DisputeReason;
+  details: string;
+  openedAt: string;
+  status: "open" | "resolved";
+  /** refund: the buyer gets their money back; release: escrow goes to the seller. */
+  outcome?: "refund" | "release";
+  resolution?: string;
+  resolvedAt?: string;
+  resolvedBy?: string;
+};
+
+export type OrderRefund = {
+  amount: number;
+  /** paystack: refunded to the card automatically; manual: paid back another way. */
+  method: "paystack" | "manual";
+  /** Paystack refund id, or the bank/transfer reference for a manual refund. */
+  reference?: string;
+  /** Paystack's status (pending, processing, processed, failed) or "done" for manual. */
+  status: string;
+  at: string;
+  by: string;
 };
 
 // ------------------------------------------------------------------ Offers

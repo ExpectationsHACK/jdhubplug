@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { connection } from "next/server";
 import { Suspense } from "react";
+import { BuyerProtection } from "@/components/checkout/BuyerProtection";
 import { CommerceMotion } from "@/components/checkout/Motion";
 import { Celebration, CopyButton, Countdown, PayNowButton } from "@/components/checkout/OrderClient";
 import { OrderTracker } from "@/components/checkout/OrderTracker";
@@ -12,7 +14,8 @@ import { ReviewForm } from "@/components/reviews/ReviewForm";
 import { Stars } from "@/components/reviews/Stars";
 import { formatNaira } from "@/lib/reference";
 import { getCatalog, getStoreSettings } from "@/lib/data";
-import { getOrderForCustomer, STATUS_LABEL } from "@/lib/orders";
+import { buyerWindow, DISPUTE_REASONS, getOrderForCustomer, STATUS_LABEL } from "@/lib/orders";
+import { getLegalContent } from "@/lib/legal-store";
 import { paystackEnabled } from "@/lib/paystack";
 import { isReviewable, REVIEW_STATUS_LABEL, reviewAnchor, reviewKeyFor, reviewsForLines, type Review } from "@/lib/reviews";
 import { waLink } from "@/lib/settings";
@@ -38,8 +41,10 @@ async function OrderView({ params, searchParams }: Pick<PageProps<"/order/[id]">
   const [{ id }, sp] = await Promise.all([params, searchParams]);
   const token = typeof sp.t === "string" ? sp.t : "";
   if (!/^[A-Za-z0-9-]{3,30}$/.test(id) || !/^[a-f0-9]{16,64}$/i.test(token)) notFound();
-  const [order, settings, catalog] = await Promise.all([getOrderForCustomer(id, token), getStoreSettings(), getCatalog()]);
+  const [order, settings, catalog, legal] = await Promise.all([getOrderForCustomer(id, token), getStoreSettings(), getCatalog(), getLegalContent()]);
   if (!order) notFound();
+  await connection();
+  const protection = buyerWindow(order, legal.returnDays);
   const canReview = isReviewable(order.status);
   const reviews = canReview ? await reviewsForLines(order.lines.map((l) => ({ orderId: order.id, productId: l.productId }))) : new Map<string, Review>();
   // Illustration fallback for lines whose photo can't load.
@@ -90,6 +95,32 @@ async function OrderView({ params, searchParams }: Pick<PageProps<"/order/[id]">
       <div className="mt-6 grid gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
         <div className="min-w-0 space-y-6">
           {pending && <PaymentCard order={order} settings={settings} />}
+
+          {order.confirmedAt && !order.dispute && (
+            <section className="jdc-in-up rounded-tile border-2 border-ok bg-[#e6f6ec] p-5 sm:p-6" role="status">
+              <p className="flex items-center gap-2 text-[16px] font-bold text-ok">
+                <Icon name="checkCircle" size={22} /> Thanks for confirming. Enjoy your purchase!
+              </p>
+              <p className="mt-1 text-[13px] text-ink-2">You confirmed it arrived as described on {fmtDate(order.confirmedAt)}, so the seller has been paid.</p>
+            </section>
+          )}
+
+          {order.dispute ? (
+            <DisputeStatus dispute={order.dispute} help={help} />
+          ) : (
+            (protection.canConfirm || protection.canReport) && (
+              <BuyerProtection
+                orderId={order.id}
+                token={token}
+                canConfirm={protection.canConfirm}
+                canReport={protection.canReport}
+                until={protection.until}
+                returnDays={legal.returnDays}
+                reasons={Object.entries(DISPUTE_REASONS)}
+                shipped={order.status === "shipped"}
+              />
+            )
+          )}
 
           {/* Items */}
           <section id="review" className="jdc-in-up scroll-mt-24 rounded-tile border border-line p-5 sm:p-6" style={{ animationDelay: "160ms" }} aria-labelledby="items-h">
@@ -172,6 +203,26 @@ async function OrderView({ params, searchParams }: Pick<PageProps<"/order/[id]">
                 </p>
               )}
             </div>
+            {order.shipment && (
+              <div className="mt-3 border-t border-line pt-3 text-[13px] text-ink-2">
+                <p>
+                  <span className="font-bold text-ink">Courier:</span> {order.shipment.courier}
+                </p>
+                {order.shipment.trackingNumber && (
+                  <p className="mt-1 flex items-center gap-2">
+                    <span>
+                      <span className="font-bold text-ink">Tracking:</span> {order.shipment.trackingNumber}
+                    </span>
+                    <CopyButton value={order.shipment.trackingNumber} label="tracking number" />
+                  </p>
+                )}
+                {order.shipment.trackingUrl && (
+                  <a href={order.shipment.trackingUrl} target="_blank" rel="noopener noreferrer" className="link-cta mt-2">
+                    Track with the courier <Icon name="chevronRight" size={16} />
+                  </a>
+                )}
+              </div>
+            )}
             {order.customerNote && (
               <p className="mt-3 border-t border-line pt-3 text-[13px] text-ink-2">
                 <span className="font-bold text-ink">Note:</span> {order.customerNote}
@@ -191,7 +242,7 @@ async function OrderView({ params, searchParams }: Pick<PageProps<"/order/[id]">
               {[
                 "You pay JDHub, not the seller. The money is held safely.",
                 "We inspect, pack and ship (or hold it at the hub for you).",
-                "You get 7 days to check it matches its grade.",
+                `You get ${legal.returnDays} day${legal.returnDays === 1 ? "" : "s"} to check it matches its grade.`,
                 "Only then is the seller paid. Not as described? Full refund.",
               ].map((t, i) => (
                 <li key={t} className="flex gap-3">
@@ -228,6 +279,33 @@ async function OrderView({ params, searchParams }: Pick<PageProps<"/order/[id]">
         </aside>
       </div>
     </div>
+  );
+}
+
+/** Where a reported problem stands. */
+function DisputeStatus({ dispute, help }: { dispute: NonNullable<Order["dispute"]>; help: string }) {
+  const open = dispute.status === "open";
+  return (
+    <section className={`jdc-in-up rounded-tile p-5 sm:p-6 ${open ? "border-2 border-sale bg-[#fff5f8]" : "bg-stage"}`} aria-labelledby="dispute-h">
+      <h2 id="dispute-h" className="flex items-center gap-2 text-[18px] font-bold">
+        <Icon name={open ? "alert" : "checkCircle"} size={22} /> {open ? "We're looking into your report" : "Your report was resolved"}
+      </h2>
+      <p className="mt-2 text-[14px] text-ink-2">
+        <b className="text-ink">{DISPUTE_REASONS[dispute.reason]}</b>
+        {dispute.details ? `: ${dispute.details}` : ""}
+      </p>
+      <p className="mt-2 text-[14px] text-ink-2">
+        {open
+          ? "Your payment stays in escrow and won't be released while we look into it. Our team will contact you within one working day."
+          : dispute.outcome === "refund"
+            ? "We've refunded your payment. Card refunds take a few working days to show."
+            : "We've closed this report and completed the order."}
+        {dispute.resolution && !open ? ` ${dispute.resolution}` : ""}
+      </p>
+      <a href={help} target="_blank" rel="noopener noreferrer" className="btn btn-outline mt-4">
+        <WhatsAppGlyph size={18} /> Message us on WhatsApp
+      </a>
+    </section>
   );
 }
 

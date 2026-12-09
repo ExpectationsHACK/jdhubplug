@@ -21,7 +21,7 @@ export async function getNavBadges(): Promise<Record<string, number>> {
     const threshold = settings.lowStockThreshold;
     return {
       // Orders someone has to act on: confirm a payment, or pack and ship.
-      "/admin/orders": orders.filter((o) => o.status === "pending" || o.status === "paid" || o.status === "processing").length,
+      "/admin/orders": orders.filter((o) => o.status === "pending" || o.status === "paid" || o.status === "processing" || o.dispute?.status === "open").length,
       "/admin/requests": leads.filter((l) => l.status === "new").length,
       "/admin/inventory": products.filter((p) => p.status === "active" && isLowStock(p, threshold)).length,
       "/admin/reviews": reviews.filter((r) => r.status === "pending").length,

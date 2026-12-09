@@ -173,6 +173,7 @@ export default async function OrdersPage({ searchParams }: PageProps<"/admin/ord
                     <td>
                       <div className="flex flex-col items-start gap-1">
                         <StatusBadge status={o.status} />
+                        {o.dispute?.status === "open" && <span className="rounded-full bg-[#fde8ef] px-2 py-0.5 text-[11px] font-bold text-sale">Problem reported</span>}
                         {o.status === "pending" && o.reservedUntil && <TimeLeft until={o.reservedUntil} now={now} />}
                       </div>
                     </td>

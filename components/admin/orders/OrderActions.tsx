@@ -9,14 +9,23 @@ import { Dialog } from "./Dialog";
 // Status buttons for the order detail page. Only transitions allowed by ORDER_FLOW are
 // passed in (and the server re-checks), so the admin can never pick an invalid move.
 
+type Field =
+  | { kind?: "text"; name: string; label: string; placeholder: string; maxLength?: number; type?: string }
+  | { kind: "select"; name: string; label: string; options: string[] }
+  | { kind: "radio"; name: string; label: string; options: { value: string; label: string; hint: string }[] };
+
 type Step = {
   label: string;
   /** Opens a dialog before submitting (for inputs or a confirmation). */
-  dialog?: { title: string; body: React.ReactNode; confirm: string; field?: { name: string; label: string; placeholder: string; hint?: string } };
+  dialog?: { title: string; body: React.ReactNode; confirm: string; fields?: Field[] };
   danger?: boolean;
 };
 
-function stepFor(next: OrderStatus, ctx: { delivery: DeliveryMethod; total: string; method: string }): Step {
+export const COURIERS = ["JDHub rider", "GIG Logistics", "DHL", "Kwik Delivery", "Sendbox", "Red Star Express", "Other"];
+
+type Ctx = { delivery: DeliveryMethod; total: string; method: string; paystackRefund: boolean };
+
+function stepFor(next: OrderStatus, ctx: Ctx): Step {
   switch (next) {
     case "paid":
       return {
@@ -29,7 +38,7 @@ function stepFor(next: OrderStatus, ctx: { delivery: DeliveryMethod; total: stri
             </>
           ),
           confirm: "Mark paid",
-          field: { name: "reference", label: "Payment reference (optional)", placeholder: "e.g. bank narration or Paystack ref" },
+          fields: [{ name: "reference", label: "Payment reference (optional)", placeholder: "e.g. bank narration or Paystack ref", maxLength: 120 }],
         },
       };
     case "processing":
@@ -39,13 +48,21 @@ function stepFor(next: OrderStatus, ctx: { delivery: DeliveryMethod; total: stri
         label: ctx.delivery === "pickup" ? "Ready at hub" : "Mark shipped",
         dialog: {
           title: ctx.delivery === "pickup" ? "Ready for pickup" : "Mark as shipped",
-          body: ctx.delivery === "pickup" ? "Let the buyer know their order is waiting at the hub." : "The buyer can follow the order from their tracking link.",
+          body:
+            ctx.delivery === "pickup"
+              ? "Let the buyer know their order is waiting at the hub."
+              : "The courier and tracking number go into the buyer's message and on their order page.",
           confirm: ctx.delivery === "pickup" ? "Mark ready" : "Mark shipped",
-          field: {
-            name: "note",
-            label: ctx.delivery === "pickup" ? "Hub note (optional)" : "Tracking note (optional)",
-            placeholder: ctx.delivery === "pickup" ? "e.g. Ask for Tunde at the front desk" : "e.g. GIG Logistics #GL123456, rider 0803…",
-          },
+          fields:
+            ctx.delivery === "pickup"
+              ? [{ name: "note", label: "Hub note (optional)", placeholder: "e.g. Ask for Tunde at the front desk", maxLength: 500 }]
+              : [
+                  { kind: "select", name: "courier", label: "Courier", options: COURIERS },
+                  { name: "courierOther", label: "Courier name (if Other)", placeholder: "e.g. ABC Logistics", maxLength: 60 },
+                  { name: "trackingNumber", label: "Tracking number (optional)", placeholder: "e.g. GL123456789", maxLength: 60 },
+                  { name: "trackingUrl", label: "Tracking link (optional)", placeholder: "https://…", maxLength: 300, type: "url" },
+                  { name: "note", label: "Note for the buyer (optional)", placeholder: "e.g. Rider will call before arriving", maxLength: 500 },
+                ],
         },
       };
     case "delivered":
@@ -67,7 +84,7 @@ function stepFor(next: OrderStatus, ctx: { delivery: DeliveryMethod; total: stri
           title: "Cancel this order?",
           body: "The reservation is released and every item goes straight back on sale. This can't be undone.",
           confirm: "Cancel order",
-          field: { name: "note", label: "Reason (optional)", placeholder: "e.g. Buyer changed their mind" },
+          fields: [{ name: "note", label: "Reason (optional)", placeholder: "e.g. Buyer changed their mind", maxLength: 500 }],
         },
       };
     case "refunded":
@@ -78,17 +95,70 @@ function stepFor(next: OrderStatus, ctx: { delivery: DeliveryMethod; total: stri
           title: "Refund this order?",
           body: (
             <>
-              Mark <b>{ctx.total}</b> as refunded to the buyer. Stock for every item is restored once, and the items go back on sale. Send the money back
-              before or right after you confirm. This can&apos;t be undone.
+              Refund <b>{ctx.total}</b> to the buyer. Stock for every item is restored once and goes back on sale. This can&apos;t be undone.
             </>
           ),
           confirm: "Refund order",
-          field: { name: "note", label: "Reason (optional)", placeholder: "e.g. Item failed inspection" },
+          fields: [
+            ...(ctx.paystackRefund ? [REFUND_METHOD] : []),
+            { name: "reference", label: ctx.paystackRefund ? "Transfer reference (only if you paid it back by hand)" : "Transfer reference (optional)", placeholder: "e.g. bank transfer reference", maxLength: 120 },
+            { name: "note", label: "Reason (optional)", placeholder: "e.g. Item failed inspection", maxLength: 500 },
+          ],
         },
       };
     default:
       return { label: next };
   }
+}
+
+export const REFUND_METHOD: Field = {
+  kind: "radio",
+  name: "refundMethod",
+  label: "How should the money go back?",
+  options: [
+    { value: "paystack", label: "Refund to their card (Paystack)", hint: "Sent automatically. Arrives in a few working days." },
+    { value: "manual", label: "I've paid it back another way", hint: "Bank transfer or cash. Record it here." },
+  ],
+};
+
+/** One dialog field: text input, select or radio group. */
+export function FieldInput({ field, autoFocus }: { field: Field; autoFocus?: boolean }) {
+  if (field.kind === "select") {
+    return (
+      <label className="block">
+        <span className={labelCls}>{field.label}</span>
+        <select name={field.name} className={inputCls} defaultValue={field.options[0]} autoFocus={autoFocus}>
+          {field.options.map((o) => (
+            <option key={o}>{o}</option>
+          ))}
+        </select>
+      </label>
+    );
+  }
+  if (field.kind === "radio") {
+    return (
+      <fieldset>
+        <legend className={labelCls}>{field.label}</legend>
+        <div className="mt-1 space-y-2">
+          {field.options.map((o, i) => (
+            <label key={o.value} className="flex cursor-pointer gap-3 rounded-xl border border-line p-3 has-[:checked]:border-ink">
+              <input type="radio" name={field.name} value={o.value} defaultChecked={i === 0} className="mt-1" />
+              <span>
+                <span className="block text-[14px] font-bold">{o.label}</span>
+                <span className="block text-[12px] text-muted">{o.hint}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+    );
+  }
+  return (
+    <label className="block">
+      <span className={labelCls}>{field.label}</span>
+      <input name={field.name} type={field.type ?? "text"} className={inputCls} placeholder={field.placeholder} maxLength={field.maxLength ?? 500} autoComplete="off" autoFocus={autoFocus} />
+    </label>
+  );
 }
 
 export function OrderActions({
@@ -98,6 +168,7 @@ export function OrderActions({
   total,
   method,
   canWrite,
+  paystackRefund = false,
 }: {
   id: string;
   allowed: OrderStatus[];
@@ -105,6 +176,8 @@ export function OrderActions({
   total: string;
   method: string;
   canWrite: boolean;
+  /** The order was paid through Paystack, so a refund can go back to the card automatically. */
+  paystackRefund?: boolean;
 }) {
   const [open, setOpen] = useState<OrderStatus | null>(null);
   // Which move the latest result belongs to, so an old error doesn't show in a new dialog.
@@ -115,7 +188,7 @@ export function OrderActions({
     if (res.ok) setOpen(null);
     return res;
   }, {});
-  const ctx = { delivery, total, method };
+  const ctx: Ctx = { delivery, total, method, paystackRefund };
 
   if (!allowed.length) return null;
   if (!canWrite) return <p className="text-[13px] text-muted">Your role can view orders but not change them.</p>;
@@ -158,12 +231,7 @@ export function OrderActions({
           <form action={action} onSubmit={() => setSubmitted(open)} className="space-y-4">
             <input type="hidden" name="id" value={id} />
             <input type="hidden" name="next" value={open} />
-            {dialogStep.dialog.field && (
-              <label className="block">
-                <span className={labelCls}>{dialogStep.dialog.field.label}</span>
-                <input name={dialogStep.dialog.field.name} className={inputCls} placeholder={dialogStep.dialog.field.placeholder} maxLength={dialogStep.dialog.field.name === "reference" ? 120 : 500} autoComplete="off" autoFocus />
-              </label>
-            )}
+            {dialogStep.dialog.fields?.map((f, i) => <FieldInput key={f.name} field={f} autoFocus={i === 0} />)}
             {state.error && submitted === open && (
               <p role="alert" className="rounded-xl bg-[#fde8ef] px-3 py-2 text-[13px] font-bold text-sale">
                 {state.error}
@@ -173,7 +241,7 @@ export function OrderActions({
               <button type="button" className="btn btn-outline" onClick={() => setOpen(null)}>
                 Back
               </button>
-              <button className={`btn ${dialogStep.danger ? "bg-sale text-white hover:bg-[#b8003c]" : "btn-primary"}`} disabled={pending} autoFocus={!dialogStep.dialog.field}>
+              <button className={`btn ${dialogStep.danger ? "bg-sale text-white hover:bg-[#b8003c]" : "btn-primary"}`} disabled={pending} autoFocus={!dialogStep.dialog.fields?.length}>
                 {pending ? "Saving…" : dialogStep.dialog.confirm}
               </button>
             </div>
