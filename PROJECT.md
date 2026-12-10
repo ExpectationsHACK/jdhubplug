@@ -20,10 +20,13 @@ Signature line: *Trade with certainty.*
 ### Storefront
 
 - Home, shop and category pages with filters and sort; product pages with grade, specs, seller and buy box.
-- Catalog of 212 graded listings built from 106 models (`lib/models.ts`) with Nigerian prices and Wikimedia
-  Commons photos (credited at `/credits`); vector illustrations stand in while photos load.
+- Catalog of 212 graded listings built from 106 models (`lib/models.ts`) with Nigerian prices and real photos
+  (Wikimedia Commons, stored on the site in `public/products/`, credited at `/credits`).
 - Cart with fly-to-cart animation, checkout (hub pickup or delivery; Paystack, bank transfer or WhatsApp),
-  order page with live status, order tracking by number and phone.
+  order page with live status, courier and tracking number, order tracking by number and phone.
+- Buyer protection: on the order page the buyer confirms the item arrived as described (escrow released) or
+  reports a problem within the return window (escrow held until staff resolve it). Orders with no report complete
+  automatically when the window closes.
 - Passwordless accounts (one-time code by email or SMS); sign-in is required at checkout by default.
 - Wishlist (synced to the account), compare up to 4 products, "notify me when it's back".
 - Verified-purchase reviews (only after delivery).
@@ -39,7 +42,7 @@ Signature line: *Trade with certainty.*
 | Products, inventory | Edit listings and prices, photos, bulk import/export, stock adjustments |
 | Offers & links | Create discounts with special links, limits and schedules; views, orders, paid uses and revenue |
 | Stock alerts | Demand by model from "notify me" requests; send alerts |
-| Orders | Status flow, payments, notes, invoices, message history, resend updates |
+| Orders | Status flow, payments, courier and tracking, refunds (card refunds through Paystack), notes, invoices, message history, Problems tab for buyer reports |
 | Customers | Buyers by phone, shopper accounts, block / unblock |
 | Requests | Sell/swap pipeline from lead to inspection, offer and payout; contact and vendor requests |
 | Reviews | Moderate, reply, auto-publish toggle |
@@ -48,31 +51,38 @@ Signature line: *Trade with certainty.*
 | Privacy & legal | Company details, return/warranty days, data requests, anonymise a customer |
 | Staff, activity log | Owner/manager/support roles; every change is audited |
 
-## Status
+## Status (December 2026)
 
-All features above are merged to `main` and covered by CI (lint, types, 5 unit suites, 24 browser tests).
-Not yet verified against the live services (Supabase, Resend, Termii, Paystack), because they need the
-production keys.
+All features above are merged to `main`, live at https://jdhubplug.vercel.app/ and covered by CI (lint, types,
+5 unit suites, 26 browser tests).
 
-## Launch checklist
+| Area | State |
+| --- | --- |
+| Storage | **Connected** to Supabase (project `glddwcetasdqvtsujppc`); the migration ran and the live site saves products, stock and orders there |
+| Admin sign-in | **Working** (`ADMIN_EMAIL` / `ADMIN_PASSWORD` set in Vercel) |
+| Customer sign-in | **Working**: codes by email from `JDHub <codes@jdhub.org>` (Resend; jdhub.org verified, DNS on Cloudflare) |
+| Store email | `jdhub906@gmail.com`. Gmail reported this inbox as *inactive* (December 2026), so mail to it bounces; reactivate it and remove it from Resend's suppression list |
+| Contact | WhatsApp and phone +234 916 321 6445 |
+| Payments | Bank transfer and WhatsApp work; card payments need the Paystack keys |
+| Photos | All 106 model photos stored on the site (`npm run photos:fetch`, or the "Fetch product photos" GitHub workflow) |
 
-1. **Storage:** run `supabase/migrations/0001_jdhub_store.sql` in Supabase, then set `SUPABASE_URL` and
-   `SUPABASE_SERVICE_ROLE_KEY` in Vercel. Without them, orders and edits are lost on restart.
-2. **Security:** set `ADMIN_PASSWORD`, `AUTH_SECRET` and `CRON_SECRET`. Rotate any key that has been shared in chat.
-3. **Domain:** set `NEXT_PUBLIC_SITE_URL` (used in links, sitemap, emails and Paystack callbacks).
-4. **Email:** verify the sending domain in Resend; set `RESEND_API_KEY` and `EMAIL_FROM`. Optional SMS: Termii key and
-   an approved sender ID.
-5. **Payments:** Paystack live keys (`PAYSTACK_SECRET_KEY`, `NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY`) and the webhook URL
-   `/api/paystack/webhook`.
-6. **Monitoring:** `NEXT_PUBLIC_SENTRY_DSN` (+ `SENTRY_AUTH_TOKEN` for readable traces), `NEXT_PUBLIC_POSTHOG_KEY`.
-7. **Store details** in Admin → Settings: WhatsApp, phone, email, hubs, bank details.
-8. **Legal:** fill in Admin → Privacy & legal and have a Nigerian lawyer review the four legal pages (NDPA 2023).
-9. Check Admin → Dashboard → System health shows no problems; place a test order end to end.
+## Launch checklist (what's left)
+
+1. **Store email:** reactivate jdhub906@gmail.com (or switch to an address that works) and unblock it in Resend.
+2. **Security:** set `AUTH_SECRET` and `CRON_SECRET` if not already set; use a long admin password; rotate any
+   key that was ever pasted in chat (Supabase service role, Resend).
+3. **Domain:** point jdhub.org at Vercel (Vercel → Domains) and set `NEXT_PUBLIC_SITE_URL=https://jdhub.org`.
+4. **Payments:** Paystack live keys (`PAYSTACK_SECRET_KEY`, `NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY`) and the webhook URL
+   `https://<site>/api/paystack/webhook` (it also reports refund status).
+5. **Store details** in Admin → Settings: bank details for transfers, real hubs and opening hours.
+6. **Legal:** fill in Admin → Privacy & legal and have a Nigerian lawyer review the four legal pages (NDPA 2023).
+7. **Optional:** Sentry and PostHog keys; Termii for SMS codes; Vercel Blob for admin photo uploads.
+8. Check Admin → Dashboard → System health shows no problems; place a test order end to end.
 
 ## Still to do
 
-- Store the Commons photos on the site: run `npm run photos:fetch` from your own computer and commit the result
-  (see SYSTEM.md, "Product photos"). Longer term, real photos of each unit.
+- Real photos of each unit for sale (upload per product in the admin); listings use model photos today.
+- Pay in instalments (deposit plan, or a provider such as CDcare or Carbon).
 - A verification provider for IMEI/VIN checks (the Trust page only checks the format today).
 - Accessibility audit with an automated scanner and real-device testing.
 - Vendor (third-party seller) accounts: `/vendors` is an early-access sign-up only.

@@ -188,7 +188,7 @@ Two independent systems with separate cookies and signing keys:
 | `ADMIN_PASSWORD`, `ADMIN_EMAIL` (optional), `AUTH_SECRET` | Admin sign-in, session signing |
 | `CRON_SECRET` | Protects `/api/cron/sweep` (required in production) |
 | `NEXT_PUBLIC_SITE_URL` | Canonical URLs, sitemap, email links, Paystack callbacks (falls back to the Vercel domain) |
-| `RESEND_API_KEY`, `EMAIL_FROM` | Email |
+| `RESEND_API_KEY`, `EMAIL_FROM` | Email (live: `JDHub <codes@jdhub.org>`; jdhub.org is verified in Resend) |
 | `TERMII_API_KEY`, `TERMII_SENDER_ID`, `TERMII_CHANNEL` | SMS |
 | `PAYSTACK_SECRET_KEY`, `NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY` | Card payments |
 | `BLOB_READ_WRITE_TOKEN` | Photo uploads in the admin |
@@ -208,25 +208,38 @@ tries, in order (`productImageSources` in `lib/photos.ts`):
 3. The direct Commons thumbnail on upload.wikimedia.org.
 4. The redirecting Commons URL.
 
-Commons rate-limits cloud servers and busy hotlinkers, so keep our own copies: run `npm run photos:fetch` from your
-own computer (it downloads each photo once, saves 480 px and 960 px WebP copies and updates the manifest), then
-commit `public/products/` and `lib/photo-manifest.ts`.
+All 106 model photos are stored on the site (480 px and 960 px WebP, about 9 MB). Commons rate-limits cloud
+servers and busy hotlinkers, so new models need their copies too: the **Fetch product photos** GitHub workflow
+(`.github/workflows/photos.yml`) runs `npm run photos:fetch` when `lib/models.ts` changes (or on demand) and commits
+`public/products/` and `lib/photo-manifest.ts`. The same command works from any personal computer.
 
 ## Scheduled work
 
-`vercel.json` runs `/api/cron/sweep` daily at 03:00 UTC. It releases expired unpaid orders and sends pending
-back-in-stock alerts. Expired orders are also swept whenever someone checks out.
+`vercel.json` runs `/api/cron/sweep` daily at 03:00 UTC. It releases expired unpaid orders, completes delivered
+orders whose return window passed with no problem reported, and sends pending back-in-stock alerts. Expired orders are also swept whenever someone checks out.
 
 ## Testing and CI
 
 | Command | Covers |
 | --- | --- |
-| `npm run test:orders` | Stock reservation, restock once, expiry, atomic offer limits |
+| `npm run test:orders` | Stock reservation, restock once, expiry, atomic offer limits, buyer confirmation, disputes, auto-complete, refunds |
 | `npm run test:notify` | Templates, escaping, one message per transition |
 | `npm run test:reviews` | Eligibility, duplicates, aggregates |
 | `npm run test:extras` | Wishlist merge, alert dedupe and single send |
 | `npm run test:tradein` | Stage transitions, tokens, single-use swap credit |
-| `npm run build && npm run test:e2e` | 24 Playwright tests: storefront, cart, checkout, tracking, sign-in, admin, blocking, consent, legal, wishlist, compare, trade-ins, security checks |
+| `npm run build && npm run test:e2e` | 26 Playwright tests: storefront, cart, checkout, tracking, sign-in, admin, blocking, consent, legal, wishlist, compare, trade-ins, shipping and buyer confirmation, problem reports, security checks |
 
 `.github/workflows/ci.yml` runs lint, typecheck, the unit suites, the build and the browser tests on every push and
-pull request.
+pull request. Browser tests run on Ubuntu 24.04 (Playwright 1.56 can't install Chromium on newer images); locally,
+`PW_CHROMIUM_PATH` can point at a preinstalled Chromium.
+
+## Live services
+
+| Service | Use | State |
+| --- | --- | --- |
+| Vercel | Hosting, cron, environment variables | Deploys `main`; project `jdhubplug` (team deventhous-projects) |
+| Supabase | Database (`glddwcetasdqvtsujppc`) | Connected; migration `0001_jdhub_store.sql` applied |
+| Resend | Email (sign-in codes, order messages) | jdhub.org verified; sender `codes@jdhub.org` |
+| Cloudflare | DNS for jdhub.org | Holds Resend's DKIM/SPF/MX records |
+| Paystack | Card payments, refunds | Needs live keys |
+| GitHub Actions | CI, photo fetching | `ci.yml`, `photos.yml` |

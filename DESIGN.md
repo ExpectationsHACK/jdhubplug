@@ -89,6 +89,11 @@ icons use 1.25px. The only filled mark is the WhatsApp glyph.
   links take their colour on hover; the mega menu carries a colour bar and icon. A dismissible black promo strip
   sits above (two lines at most on phones).
 - **Footer:** contact strip on a soft green backdrop; each link column has a coloured icon.
+- **Buyer protection card** (order page): "Has your order arrived?" with "It arrived, all good" (primary) and
+  "Report a problem" (outline). Reporting opens an inline form (reason + details). After a report, a pink-bordered
+  card says the payment stays in escrow; after confirming, a green card thanks the buyer.
+- **Admin dispute panel:** a pink card at the top of the order page with the buyer's report and two outcomes,
+  "Refund the buyer" (red action) or "Release escrow"; open reports also show under Orders → Problems.
 - **Product card:** tile tinted with its category colour, honest badge (a pulsing "Hot deal"), wishlist heart, real
   photo with a category chip, colour-coded grade pill, name, spec, real star rating only when reviews exist,
   location, price, "Add to cart" and a compare toggle. Hover: lift, coloured glow and a light sweep.
@@ -110,9 +115,13 @@ deal badges. Animations are always on, whatever the device's reduce-motion setti
 2026): don't add `prefers-reduced-motion` or `motion-reduce:` switches. Motion supports the product; it never
 blocks input or delays content.
 
-**Photos, never mock-ups, in motion.** Product images show a soft shimmer while loading. Animations and showcases
-(`placeholder="shimmer"`) never show the drawn illustration; ordinary cards fall back to it only if every photo
-source fails. See SYSTEM.md, "Product photos".
+**Photos, never mock-ups, in motion.** Product images are real photos served from the site. They show a soft
+shimmer while loading and fade in; the drawn illustration appears only if every photo source fails, so a tile is
+never blank. See SYSTEM.md, "Product photos".
+
+The home hero ring deals its tiles in one by one, each glowing in its category colour, with sparks drifting up
+behind it; the rotating headline has a moving sheen; quick-link icons float; photos settle in as cards scroll into
+view; feature icon badges breathe.
 
 ## Admin
 

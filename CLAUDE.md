@@ -41,6 +41,9 @@ CI (`.github/workflows/ci.yml`) runs all of them on every push and pull request.
   `audit(session, action, target, detail)` for changes.
 - **Never trust the client** for prices, stock, roles or ownership. Checkout re-prices with `priceCart`; order
   and trade-in pages require their secret token; stock moves only through `lib/orders.ts`.
+- **Escrow is a promise to buyers.** Orders complete only by buyer confirmation, the end of the return window
+  with no report, or staff resolving a dispute. An open dispute blocks completion and refunds outside the dispute
+  panel. Refunds go through `lib/refunds.ts` (Paystack card refund or a recorded manual refund).
 - **Atomic where money or stock is involved**: `reserveStock`, `claimOfferUse`, `rateLimit`, and `withLock` for
   read-modify-write on records.
 - **New data** goes through `getDriver()` with a `jd:<feature>:` key prefix, in that feature's own module.
@@ -48,10 +51,18 @@ CI (`.github/workflows/ci.yml`) runs all of them on every push and pull request.
 - **No fabricated social proof.** Ratings, reviews, seller names and stock claims must come from real data.
 - **Secrets never go in the repo.** Keys live in Vercel environment variables. `SUPABASE_SERVICE_ROLE_KEY` is
   server-only and must never be `NEXT_PUBLIC_`. `OTP_DEV_CODES` and `JDHUB_MEMORY_ONLY` are for tests only.
+- **Animations stay on for everyone** (owner's decision): no `prefers-reduced-motion` or `motion-reduce:`
+  switches. Animations show real photos, never the drawn mock-ups.
+- **The live database is real.** Supabase holds live orders. Never run tests or scripts against it; tests use the
+  in-memory store. A one-off check may only touch `jd:selftest:*` keys and must delete them afterwards.
 - Don't add npm dependencies without asking the owner.
 - Match the surrounding code: naming, comment density, Tailwind tokens from `app/globals.css`.
 
 ## Git
 
 Develop on a branch, never directly on `main`. Commit messages explain the why. Open pull requests only when
-asked; CI must be green before merging. Vercel deploys `main` to production automatically.
+asked; CI must be green before merging. Vercel deploys `main` to production automatically. Use `gh api` (REST)
+for GitHub; `gh pr` porcelain doesn't work in this environment.
+
+Changes to settings that live outside the code (Vercel environment variables, Supabase, Resend, Cloudflare DNS)
+are made by the owner or with an access key they provide; never put their values in the repository.
